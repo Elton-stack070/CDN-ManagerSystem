@@ -583,7 +583,7 @@
       navigator.clipboard.writeText(text).then(() => {
         if (btnEl) {
           const orig = btnEl.innerHTML;
-          btnEl.innerHTML = '<i class="fa-solid fa-check text-emerald-500"></i>';
+          btnEl.innerHTML = '<i class="fa-solid fa-check text-emerald-400"></i>';
           setTimeout(() => btnEl.innerHTML = orig, 1200);
         }
       });
@@ -842,12 +842,35 @@
       await saveToCloud(logEntry, true);
     }
 
-    // 檢視詳情 Modal（已移除白名單 IP 欄位，保留深色 IP 列表樣式）
+    // 檢視詳情 Modal（移除白名單 IP 欄位 + 美化業主提交 IP 列表）
     function viewRecord(idx) {
       const r = records[idx];
       if (!r) return;
       const ips = parseIpList(r['業主提交IP']);
       document.getElementById('viewSiteBadge').innerText = r['站點'] || '-';
+
+      const ipRowsHtml = ips.length > 0
+        ? ips.map((ip, i) => {
+            const safeIp = escapeHtml(ip);
+            const lineNum = String(i + 1).padStart(2, '0');
+            const isCidr = ip.includes('/');
+            return `
+              <div class="group flex items-center justify-between px-3 py-1.5 rounded-lg hover:bg-slate-800/90 transition">
+                <div class="flex items-center gap-3 min-w-0">
+                  <span class="text-[11px] text-slate-500 select-none w-5 text-right shrink-0">${lineNum}</span>
+                  <span class="text-slate-100 truncate select-all">${safeIp}</span>
+                  ${isCidr ? '<span class="px-1.5 py-0.5 text-[10px] rounded bg-sky-500/15 text-sky-300 border border-sky-400/20 shrink-0">CIDR</span>' : ''}
+                </div>
+                <button type="button" onclick="copyText('${safeIp}', this)" 
+                        class="opacity-60 group-hover:opacity-100 text-slate-400 hover:text-sky-400 px-1.5 py-0.5 rounded transition shrink-0" 
+                        title="複製此筆 IP">
+                  <i class="fa-regular fa-copy"></i>
+                </button>
+              </div>
+            `;
+          }).join('')
+        : '<div class="py-6 text-center text-slate-400 text-xs">無業主提交 IP 資料</div>';
+
       document.getElementById('viewContent').innerHTML = `
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
           <div>
@@ -861,10 +884,16 @@
         </div>
         <div>
           <div class="flex justify-between items-center mb-2">
-            <span class="text-xs font-semibold text-slate-600">業主提交 IP 完整列表（共 ${ips.length} 筆）</span>
+            <span class="text-xs font-semibold text-slate-600 flex items-center gap-1.5">
+              <i class="fa-solid fa-terminal text-slate-400"></i>
+              <span>業主提交 IP 完整列表</span>
+            </span>
+            <span class="px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700 font-mono text-[11px] font-semibold">
+              共 ${ips.length} 筆
+            </span>
           </div>
-          <div class="bg-slate-900 text-slate-100 p-3.5 rounded-xl font-mono text-xs leading-relaxed max-h-60 overflow-y-auto space-y-1">
-            ${ips.length > 0 ? ips.map(ip => `<div>${escapeHtml(ip)}</div>`).join('') : '<div class="text-slate-400">無資料</div>'}
+          <div class="bg-slate-900 text-slate-100 p-2 rounded-xl font-mono text-xs leading-relaxed max-h-64 overflow-y-auto divide-y divide-slate-800/70 border border-slate-800 shadow-inner">
+            ${ipRowsHtml}
           </div>
         </div>
       `;
