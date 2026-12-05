@@ -67,7 +67,7 @@
         <label class="cursor-pointer bg-slate-700 hover:bg-slate-600 px-3 py-2 rounded-lg transition flex items-center gap-1.5 shrink-0">
           <i class="fa-solid fa-file-import text-sky-400"></i>
           <span class="hidden md:inline">匯入</span>
-          <input type="file" id="fileInput" accept=".json, .xlsx, .xls" class="hidden" />
+          <input type="file" id="fileInput" accept=".json, .xlsx, .xls" onchange="handleFileImport(event)" class="hidden" />
         </label>
 
         <button onclick="exportToExcel()" class="bg-emerald-600 hover:bg-emerald-500 px-3 py-2 rounded-lg transition flex items-center gap-1.5 shadow-sm shrink-0">
@@ -128,12 +128,22 @@
 
     <!-- 搜尋與篩選列 -->
     <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-200 mb-6 flex flex-col md:flex-row justify-between items-center gap-4">
-      <div class="relative w-full md:w-96">
-        <i class="fa-solid fa-magnifying-glass absolute left-3.5 top-3 text-slate-400 text-sm"></i>
-        <input type="text" id="searchInput" oninput="renderTable()" placeholder="搜尋站點、網域、AIP 或 IP/CIDR (如 192.168.1.0/24)..." 
-               class="w-full pl-10 pr-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500 text-sm" />
+      <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full md:flex-1">
+        <div class="relative w-full md:max-w-lg">
+          <i class="fa-solid fa-magnifying-glass absolute left-3.5 top-3 text-slate-400 text-sm"></i>
+          <input type="text" id="searchInput" oninput="renderTable()" 
+                 placeholder="支援多筆查詢（以空格或逗號分隔），如：1.1.1.1, 192.168.1.0/24 COA8C" 
+                 class="w-full pl-10 pr-9 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500 text-sm" />
+          <button id="clearSearchBtn" onclick="clearSearch()" class="hidden absolute right-3 top-2.5 text-slate-400 hover:text-slate-600" title="清除搜尋">
+            <i class="fa-solid fa-circle-xmark"></i>
+          </button>
+        </div>
+        <span id="searchTokenBadge" class="hidden px-2.5 py-1.5 rounded-lg bg-sky-50 text-sky-700 border border-sky-200 text-xs font-medium shrink-0 self-start sm:self-center">
+          多筆查詢：<strong id="searchTokenCount">0</strong> 項條件
+        </span>
       </div>
-      <div class="flex flex-wrap items-center gap-3 w-full md:w-auto justify-end">
+
+      <div class="flex flex-wrap items-center gap-3 w-full md:w-auto justify-end shrink-0">
         <select id="whitelistFilter" onchange="renderTable()" class="border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-sky-500">
           <option value="ALL">全部白名單狀態</option>
           <option value="HAS_WL">已設定專用 Nginx IP</option>
@@ -441,6 +451,7 @@
           operationLogs = Array.isArray(data.logs) ? data.logs : [];
         }
         loader.classList.add('hidden');
+        updateStats();
         renderTable();
       } catch (err) {
         console.error("載入雲端資料失敗", err);
@@ -478,7 +489,7 @@
 
     function parseIpList(ipStr) {
       if (!ipStr) return [];
-      return String(ipStr).split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      return String(ipStr).split(/[\s,，;；\r\n]+/).map(s => s.trim()).filter(Boolean);
     }
 
     function ipToInt(ip) {
@@ -523,26 +534,44 @@
       }
     }
 
-    function matchSearchQuery(item, searchQ) {
-      if (!searchQ) return true;
-      searchQ = searchQ.toLowerCase();
+    // 將輸入字串拆解為多筆查詢條件（自動排除空格、半/全形逗號、分號、換行並去重）
+    function parseSearchTokens(rawInput) {
+      if (!rawInput) return [];
+      const tokens = String(rawInput)
+        .split(/[\s,，;；\r\n]+/)
+        .map(t => t.trim().toLowerCase())
+        .filter(Boolean);
+      return [...new Set(tokens)];
+    }
 
+    // 單筆查詢條件比對
+    function matchSingleToken(item, token) {
       const basicFields = ['站點', 'IP防護域名', '對應AIP', '白名單IP'];
       for (let f of basicFields) {
-        if (String(item[f] || '').toLowerCase().includes(searchQ)) {
+        if (String(item[f] || '').toLowerCase().includes(token)) {
           return true;
         }
       }
 
+      const isIpOrCidr = /^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/.test(token);
       const ips = parseIpList(item['業主提交IP']);
       for (let entry of ips) {
-        if (entry.toLowerCase().includes(searchQ)) return true;
-        if (/^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/.test(searchQ)) {
-          if (matchIpOrCidr(entry, searchQ)) return true;
-        }
+        if (entry.toLowerCase().includes(token)) return true;
+        if (isIpOrCidr && matchIpOrCidr(entry, token)) return true;
       }
 
       return false;
+    }
+
+    // 多筆條件比對：任一條件命中即返回 true
+    function matchSearchQuery(item, tokens) {
+      if (!tokens || tokens.length === 0) return true;
+      return tokens.some(token => matchSingleToken(item, token));
+    }
+
+    function clearSearch() {
+      document.getElementById('searchInput').value = '';
+      renderTable();
     }
 
     function escapeHtml(str) {
@@ -603,11 +632,30 @@
     }
 
     function renderTable() {
-      const search = document.getElementById('searchInput').value.trim();
+      const rawSearch = document.getElementById('searchInput').value;
+      const searchTokens = parseSearchTokens(rawSearch);
       const wlFilter = document.getElementById('whitelistFilter').value;
 
+      // 更新清除按鈕與多筆條件提示徽章
+      const clearBtn = document.getElementById('clearSearchBtn');
+      const tokenBadge = document.getElementById('searchTokenBadge');
+      const tokenCountEl = document.getElementById('searchTokenCount');
+
+      if (rawSearch.trim().length > 0) {
+        clearBtn.classList.remove('hidden');
+      } else {
+        clearBtn.classList.add('hidden');
+      }
+
+      if (searchTokens.length > 1) {
+        tokenCountEl.innerText = searchTokens.length;
+        tokenBadge.classList.remove('hidden');
+      } else {
+        tokenBadge.classList.add('hidden');
+      }
+
       let filtered = records.map((item, idx) => ({ item, idx })).filter(({ item }) => {
-        const matchSearch = matchSearchQuery(item, search);
+        const matchSearch = matchSearchQuery(item, searchTokens);
         const hasWl = item['白名單IP'] && String(item['白名單IP']).trim() !== '';
         const matchWl = wlFilter === 'ALL' || (wlFilter === 'HAS_WL' && hasWl) || (wlFilter === 'NO_WL' && !hasWl);
         return matchSearch && matchWl;
@@ -636,8 +684,15 @@
         emptyState.classList.add('hidden');
         tbody.innerHTML = filtered.map(({ item, idx }) => {
           const ips = parseIpList(item['業主提交IP']);
-          const previewIps = ips.slice(0, 3);
-          const remainCount = ips.length - previewIps.length;
+          // 若有搜尋條件，優先把命中的 IP 排在預覽前列方便檢視
+          let displayIps = ips;
+          if (searchTokens.length > 0) {
+            const matchedIps = ips.filter(ip => searchTokens.some(t => ip.toLowerCase().includes(t) || (/^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/.test(t) && matchIpOrCidr(ip, t))));
+            const otherIps = ips.filter(ip => !matchedIps.includes(ip));
+            displayIps = [...matchedIps, ...otherIps];
+          }
+          const previewIps = displayIps.slice(0, 3);
+          const remainCount = displayIps.length - previewIps.length;
 
           const shieldHtml = item['IP防護域名']
             ? `<div class="flex items-center gap-1.5">
@@ -663,49 +718,53 @@
           const ipBadgesHtml = ips.length === 0
             ? `<span class="text-xs text-slate-400 italic">無</span>`
             : `<div class="flex flex-wrap items-center gap-1.5">
-                ${previewIps.map(ip => `<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-xs border border-slate-200">${escapeHtml(ip)}</span>`).join('')}
-                ${remainCount > 0 ? `<button onclick="viewRecord(${idx})" class="px-2 py-0.5 rounded bg-sky-50 hover:bg-sky-100 text-sky-700 font-medium text-xs border border-sky-200">+${remainCount}</button>` : ''}
+                ${previewIps.map(ip => {
+                  const isHit = searchTokens.length > 0 && searchTokens.some(t => ip.toLowerCase().includes(t) || (/^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/.test(t) && matchIpOrCidr(ip, t)));
+                  const badgeClass = isHit
+                    ? 'px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-mono text-xs font-semibold border border-amber-300'
+                    : 'px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-xs border border-slate-200';
+                  return `<span class="${badgeClass}">${escapeHtml(ip)}</span>`;
+                }).join('')}
+                ${remainCount > 0 ? `<button onclick="viewRecord(${idx})" class="px-2 py-0.5 rounded bg-sky-50 hover:bg-sky-100 text-sky-700 font-medium text-xs border border-sky-200 transition">+${remainCount} 筆</button>` : ''}
               </div>`;
 
           return `
             <tr class="hover:bg-slate-50/80 transition">
-              <td class="py-3.5 px-4 whitespace-nowrap">
-                <span class="px-2.5 py-1 rounded-md bg-indigo-50 text-indigo-700 font-mono font-bold text-xs border border-indigo-100">${escapeHtml(item['站點'])}</span>
-              </td>
-              <td class="py-3.5 px-4 font-mono text-xs whitespace-nowrap">${shieldHtml}</td>
-              <td class="py-3.5 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">${aipHtml}</td>
-              <td class="py-3.5 px-4 whitespace-nowrap">${wlHtml}</td>
+              <td class="py-3.5 px-4 font-mono font-bold text-slate-800">${escapeHtml(item['站點'])}</td>
+              <td class="py-3.5 px-4 font-mono text-xs">${shieldHtml}</td>
+              <td class="py-3.5 px-4 font-mono text-xs text-slate-600">${aipHtml}</td>
+              <td class="py-3.5 px-4">${wlHtml}</td>
               <td class="py-3.5 px-4">${ipBadgesHtml}</td>
-              <td class="py-3.5 px-4 text-right whitespace-nowrap space-x-1">
-                <button onclick="viewRecord(${idx})" class="text-slate-500 hover:text-sky-600 p-1.5 rounded-lg transition" title="檢視詳情"><i class="fa-solid fa-eye"></i></button>
-                <button onclick="openModal(${idx})" class="text-slate-500 hover:text-indigo-600 p-1.5 rounded-lg transition" title="編輯"><i class="fa-solid fa-pen-to-square"></i></button>
-                <button onclick="deleteRecord(${idx})" class="text-slate-500 hover:text-rose-600 p-1.5 rounded-lg transition" title="刪除"><i class="fa-solid fa-trash"></i></button>
-                <button onclick="openSiteLogs('${escapeHtml(item['站點'])}')" class="text-slate-500 hover:text-amber-600 p-1.5 rounded-lg transition" title="查看該站點操作紀錄"><i class="fa-solid fa-clock-rotate-left"></i></button>
+              <td class="py-3.5 px-4 text-right whitespace-nowrap">
+                <div class="inline-flex items-center gap-1">
+                  <button onclick="viewRecord(${idx})" class="p-1.5 text-slate-500 hover:text-sky-600 hover:bg-sky-50 rounded-lg transition" title="檢視詳情"><i class="fa-regular fa-eye"></i></button>
+                  <button onclick="openLogsModal('${escapeHtml(item['站點'])}')" class="p-1.5 text-slate-500 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition" title="操作紀錄"><i class="fa-solid fa-clock-rotate-left"></i></button>
+                  <button onclick="openModal(${idx})" class="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition" title="編輯"><i class="fa-regular fa-pen-to-square"></i></button>
+                  <button onclick="deleteRecord(${idx})" class="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition" title="刪除"><i class="fa-regular fa-trash-can"></i></button>
+                </div>
               </td>
             </tr>
           `;
         }).join('');
       }
-      updateStats();
     }
 
-    function updateModalIpCount() {
-      const count = parseIpList(document.getElementById('fieldClientIps').value).length;
-      document.getElementById('modalIpCounter').innerText = `${count} 筆`;
-    }
-
-    function openModal(index = -1) {
-      document.getElementById('editIndex').value = index;
-      document.getElementById('modalTitle').innerText = index === -1 ? '新增站點資料' : `編輯站點：${records[index]['站點']}`;
-      const item = index === -1 ? {} : records[index];
-
-      document.getElementById('fieldSite').value = item['站點'] || '';
-      document.getElementById('fieldShieldDomain').value = item['IP防護域名'] || '';
-      document.getElementById('fieldAip').value = item['對應AIP'] || '';
-      document.getElementById('fieldWhitelist').value = item['白名單IP'] || '';
-      document.getElementById('fieldClientIps').value = item['業主提交IP'] || '';
+    // 新增 / 編輯 Modal 操作
+    function openModal(idx = -1) {
+      document.getElementById('editIndex').value = idx;
+      if (idx === -1) {
+        document.getElementById('modalTitle').innerText = '新增站點資料';
+        document.getElementById('dataForm').reset();
+      } else {
+        const r = records[idx];
+        document.getElementById('modalTitle').innerText = `編輯站點：${r['站點'] || ''}`;
+        document.getElementById('fieldSite').value = r['站點'] || '';
+        document.getElementById('fieldShieldDomain').value = r['IP防護域名'] || '';
+        document.getElementById('fieldAip').value = r['對應AIP'] || '';
+        document.getElementById('fieldWhitelist').value = r['白名單IP'] || '';
+        document.getElementById('fieldClientIps').value = r['業主提交IP'] || '';
+      }
       updateModalIpCount();
-
       document.getElementById('dataModal').classList.remove('hidden');
       document.getElementById('dataModal').classList.add('flex');
     }
@@ -715,77 +774,96 @@
       document.getElementById('dataModal').classList.remove('flex');
     }
 
+    function updateModalIpCount() {
+      const count = parseIpList(document.getElementById('fieldClientIps').value).length;
+      document.getElementById('modalIpCounter').innerText = `${count} 筆`;
+    }
+
     async function saveRecord(e) {
       e.preventDefault();
-      const operator = (localStorage.getItem('cdn_operator_name') || '未具名').toLowerCase();
-      const index = parseInt(document.getElementById('editIndex').value);
+      const idx = parseInt(document.getElementById('editIndex').value, 10);
+      const operator = localStorage.getItem('cdn_operator_name') || 'unknown';
+      const cleanedIps = parseIpList(document.getElementById('fieldClientIps').value).join('\n');
+
       const newObj = {
         '站點': document.getElementById('fieldSite').value.trim(),
         'IP防護域名': document.getElementById('fieldShieldDomain').value.trim(),
         '對應AIP': document.getElementById('fieldAip').value.trim(),
         '白名單IP': document.getElementById('fieldWhitelist').value.trim(),
-        '業主提交IP': document.getElementById('fieldClientIps').value.trim()
+        '業主提交IP': cleanedIps
       };
 
-      let diff = {};
-      if (index === -1) {
-        records.unshift(newObj);
-        diff = {
-          before: `【新增站點: ${newObj['站點']}】(無)`,
-          after: Object.entries(newObj).map(([k, v]) => `${k}: ${v || '(空)'}`).join('\n')
+      let logEntry = null;
+      if (idx === -1) {
+        records.push(newObj);
+        logEntry = {
+          time: formatTimestamp(),
+          operator: operator,
+          site: newObj['站點'],
+          action: 'CREATE',
+          before: '(新增站點)',
+          after: formatRecordSummary(newObj)
         };
       } else {
-        const oldObj = records[index];
-        diff = getDiffSummary(oldObj, newObj);
-        diff.before = `【站點: ${newObj['站點']}】\n` + diff.before;
-        diff.after = `【站點: ${newObj['站點']}】\n` + diff.after;
-        records[index] = newObj;
+        const oldObj = { ...records[idx] };
+        const diff = getDiffSummary(oldObj, newObj);
+        records[idx] = newObj;
+        logEntry = {
+          time: formatTimestamp(),
+          operator: operator,
+          site: newObj['站點'],
+          action: 'UPDATE',
+          before: diff.before,
+          after: diff.after
+        };
       }
 
-      const logEntry = {
-        '時間': formatTimestamp(),
-        '操作者': operator,
-        '變更前內容': diff.before,
-        '變更後內容': diff.after
-      };
-
-      renderTable();
       closeModal();
+      updateStats();
+      renderTable();
       await saveToCloud(logEntry, true);
     }
 
-    function viewRecord(index) {
-      const item = records[index];
-      const ips = parseIpList(item['業主提交IP']);
-      document.getElementById('viewSiteBadge').innerText = item['站點'];
+    async function deleteRecord(idx) {
+      const target = records[idx];
+      if (!target) return;
+      if (!confirm(`確定要刪除站點「${target['站點']}」嗎？此操作將寫入刪除紀錄。`)) return;
 
-      const content = document.getElementById('viewContent');
-      // 調整為 2 等分均分欄位（sm:col-span-6），讓 IP防護域名 與 對應 AIP 各佔一半空間，寬敞且互不擠壓
-      content.innerHTML = `
-        <div class="grid grid-cols-1 sm:grid-cols-12 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
-          <div class="sm:col-span-6">
-            <p class="text-xs text-slate-500 mb-1">IP防護域名</p>
-            <div class="flex items-center gap-1.5">
-              <p class="font-mono font-semibold text-indigo-600 break-all text-base">${escapeHtml(item['IP防護域名']) || '-'}</p>
-              ${item['IP防護域名'] ? `<button onclick="copyText('${escapeHtml(item['IP防護域名'])}', this)" class="text-slate-400 hover:text-indigo-600 shrink-0" title="複製 IP防護域名"><i class="fa-regular fa-copy"></i></button>` : ''}
-            </div>
-          </div>
-          <div class="sm:col-span-6">
-            <p class="text-xs text-slate-500 mb-1">對應 AIP</p>
-            <div class="flex items-center gap-1.5">
-              <p class="font-mono font-semibold text-slate-800 break-all text-base">${escapeHtml(item['對應AIP']) || '-'}</p>
-              ${item['對應AIP'] ? `<button onclick="copyText('${escapeHtml(item['對應AIP'])}', this)" class="text-slate-400 hover:text-sky-600 shrink-0" title="複製對應 AIP"><i class="fa-regular fa-copy"></i></button>` : ''}
-            </div>
-          </div>
+      const operator = localStorage.getItem('cdn_operator_name') || 'unknown';
+      const logEntry = {
+        time: formatTimestamp(),
+        operator: operator,
+        site: target['站點'],
+        action: 'DELETE',
+        before: formatRecordSummary(target),
+        after: '(已刪除)'
+      };
+
+      records.splice(idx, 1);
+      updateStats();
+      renderTable();
+      await saveToCloud(logEntry, true);
+    }
+
+    // 檢視詳情 Modal
+    function viewRecord(idx) {
+      const r = records[idx];
+      if (!r) return;
+      const ips = parseIpList(r['業主提交IP']);
+      document.getElementById('viewSiteBadge').innerText = r['站點'] || '-';
+      document.getElementById('viewContent').innerHTML = `
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
+          <div><span class="text-xs text-slate-500 block">IP防護域名</span><span class="font-mono font-medium text-indigo-600">${escapeHtml(r['IP防護域名'] || '-')}</span></div>
+          <div><span class="text-xs text-slate-500 block">對應 AIP</span><span class="font-mono font-medium">${escapeHtml(r['對應AIP'] || '-')}</span></div>
+          <div class="sm:col-span-2"><span class="text-xs text-slate-500 block">白名單 IP (專用 Nginx)</span><span class="font-mono font-medium text-emerald-700">${escapeHtml(r['白名單IP'] || '未設定')}</span></div>
         </div>
         <div>
-          <h4 class="font-semibold text-slate-700 mb-2">業主提交 IP / CIDR 完整列表（共 ${ips.length} 筆）</h4>
-          ${ips.length === 0 
-            ? '<p class="text-slate-400 italic py-3 text-center bg-slate-50 rounded-lg">無</p>'
-            : `<div class="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-64 overflow-y-auto p-3 bg-slate-900 text-emerald-400 rounded-xl font-mono text-xs">
-                ${ips.map((ip, i) => `<div class="bg-slate-800/80 px-2 py-1 rounded"><span class="text-slate-500 mr-1">${i+1}.</span>${escapeHtml(ip)}</div>`).join('')}
-               </div>`
-          }
+          <div class="flex justify-between items-center mb-2">
+            <span class="text-xs font-semibold text-slate-600">業主提交 IP 完整列表（共 ${ips.length} 筆）</span>
+          </div>
+          <div class="bg-slate-900 text-slate-100 p-3.5 rounded-xl font-mono text-xs leading-relaxed max-h-60 overflow-y-auto space-y-1">
+            ${ips.length > 0 ? ips.map(ip => `<div>${escapeHtml(ip)}</div>`).join('') : '<div class="text-slate-400">無資料</div>'}
+          </div>
         </div>
       `;
 
@@ -801,53 +879,24 @@
       document.getElementById('viewModal').classList.remove('flex');
     }
 
-    async function deleteRecord(index) {
-      const target = records[index];
-      if (confirm(`確定要刪除站點「${target['站點']}」嗎？`)) {
-        const operator = (localStorage.getItem('cdn_operator_name') || '未具名').toLowerCase();
-        
-        const fullContent = formatRecordSummary(target);
-        const logEntry = {
-          '時間': formatTimestamp(),
-          '操作者': operator,
-          '變更前內容': `【刪除站點：${target['站點']}】\n` + fullContent,
-          '變更後內容': `【刪除站點：${target['站點']}】\n(該站點已被刪除)`
-        };
-
-        records.splice(index, 1);
-        renderTable();
-        await saveToCloud(logEntry, true);
-      }
-    }
-
-    function openSiteLogs(siteName) {
-      document.getElementById('logsModalTitle').innerText = `站點 [${siteName}] 操作紀錄`;
-      
-      const siteLogs = operationLogs.filter(log => {
-        const content = (log['變更前內容'] || '') + ' ' + (log['變更後內容'] || '');
-        return content.includes(siteName);
-      });
-
+    // 站點操作紀錄 Modal
+    function openLogsModal(siteName) {
+      document.getElementById('logsModalTitle').innerText = `站點操作紀錄：${siteName}`;
+      const siteLogs = operationLogs.filter(l => String(l.site || '').trim() === String(siteName || '').trim() && l.action !== 'DELETE');
       const tbody = document.getElementById('logsTableBody');
-      const emptyState = document.getElementById('emptyLogsState');
+      const empty = document.getElementById('emptyLogsState');
 
       if (siteLogs.length === 0) {
         tbody.innerHTML = '';
-        emptyState.classList.remove('hidden');
+        empty.classList.remove('hidden');
       } else {
-        emptyState.classList.add('hidden');
-        tbody.innerHTML = siteLogs.map(log => `
-          <tr class="hover:bg-slate-50 align-top">
-            <td class="py-3 px-4 font-mono text-slate-500 whitespace-nowrap">${escapeHtml(log['時間'])}</td>
-            <td class="py-3 px-4 whitespace-nowrap">
-              <span class="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-medium">${escapeHtml(log['操作者'])}</span>
-            </td>
-            <td class="py-3 px-4">
-              <pre class="whitespace-pre-wrap font-mono text-[11px] text-rose-700 bg-rose-50/60 p-2 rounded border border-rose-100 max-h-40 overflow-y-auto">${escapeHtml(log['變更前內容'])}</pre>
-            </td>
-            <td class="py-3 px-4">
-              <pre class="whitespace-pre-wrap font-mono text-[11px] text-emerald-800 bg-emerald-50/60 p-2 rounded border border-emerald-100 max-h-40 overflow-y-auto">${escapeHtml(log['變更後內容'])}</pre>
-            </td>
+        empty.classList.add('hidden');
+        tbody.innerHTML = siteLogs.map(l => `
+          <tr class="align-top hover:bg-slate-50">
+            <td class="py-3 px-4 font-mono text-slate-500">${escapeHtml(l.time)}</td>
+            <td class="py-3 px-4 font-medium text-slate-700">${escapeHtml(l.operator)}</td>
+            <td class="py-3 px-4 font-mono whitespace-pre-wrap text-slate-600 bg-rose-50/30">${escapeHtml(l.before)}</td>
+            <td class="py-3 px-4 font-mono whitespace-pre-wrap text-slate-800 bg-emerald-50/30">${escapeHtml(l.after)}</td>
           </tr>
         `).join('');
       }
@@ -861,7 +910,9 @@
       document.getElementById('logsModal').classList.remove('flex');
     }
 
+    // 全局刪除紀錄 Modal
     function openDeleteLogsModal() {
+      document.getElementById('deleteLogSearchInput').value = '';
       renderDeleteLogs();
       document.getElementById('deleteLogsModal').classList.remove('hidden');
       document.getElementById('deleteLogsModal').classList.add('flex');
@@ -873,85 +924,70 @@
     }
 
     function renderDeleteLogs() {
-      const keyword = document.getElementById('deleteLogSearchInput').value.toLowerCase().trim();
-      
-      const deleteLogs = operationLogs.filter(log => {
-        const before = String(log['變更前內容'] || '').toLowerCase();
-        const operator = String(log['操作者'] || '').toLowerCase();
-        const isDelete = before.includes('【刪除站點');
-        if (!isDelete) return false;
-        if (!keyword) return true;
-        return before.includes(keyword) || operator.includes(keyword);
+      const q = document.getElementById('deleteLogSearchInput').value.trim().toLowerCase();
+      const delLogs = operationLogs.filter(l => l.action === 'DELETE').filter(l => {
+        if (!q) return true;
+        return String(l.operator || '').toLowerCase().includes(q) ||
+               String(l.site || '').toLowerCase().includes(q) ||
+               String(l.before || '').toLowerCase().includes(q);
       });
 
       const tbody = document.getElementById('deleteLogsTableBody');
-      const emptyState = document.getElementById('emptyDeleteLogsState');
+      const empty = document.getElementById('emptyDeleteLogsState');
 
-      if (deleteLogs.length === 0) {
+      if (delLogs.length === 0) {
         tbody.innerHTML = '';
-        emptyState.classList.remove('hidden');
+        empty.classList.remove('hidden');
       } else {
-        emptyState.classList.add('hidden');
-        tbody.innerHTML = deleteLogs.map(log => `
-          <tr class="hover:bg-slate-50 align-top">
-            <td class="py-3 px-4 font-mono text-slate-500 whitespace-nowrap">${escapeHtml(log['時間'])}</td>
-            <td class="py-3 px-4 whitespace-nowrap">
-              <span class="px-2 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200 font-medium">${escapeHtml(log['操作者'])}</span>
-            </td>
-            <td class="py-3 px-4">
-              <pre class="whitespace-pre-wrap font-mono text-[11px] text-slate-700 bg-slate-100 p-2.5 rounded border border-slate-200 max-h-48 overflow-y-auto">${escapeHtml(log['變更前內容'])}</pre>
-            </td>
+        empty.classList.add('hidden');
+        tbody.innerHTML = delLogs.map(l => `
+          <tr class="align-top hover:bg-slate-50">
+            <td class="py-3 px-4 font-mono text-slate-500">${escapeHtml(l.time)}</td>
+            <td class="py-3 px-4 font-medium text-rose-600">${escapeHtml(l.operator)}</td>
+            <td class="py-3 px-4 font-mono whitespace-pre-wrap text-slate-700">${escapeHtml(l.before)}</td>
           </tr>
         `).join('');
       }
     }
 
+    // 匯出與匯入 Excel / JSON
     function exportToExcel() {
-      const ws = XLSX.utils.json_to_sheet(records.map(r => ({
-        '站點': r['站點'],
-        'IP防護域名': r['IP防護域名'],
-        '對應AIP': r['對應AIP'],
-        '白名單IP(我們專用nginx)': r['白名單IP'],
-        '業主提交IP': r['業主提交IP']
-      })));
+      const ws = XLSX.utils.json_to_sheet(records);
       const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, "業主自建CDN清單");
-      XLSX.writeFile(wb, `業主自建cdn_${new Date().toISOString().slice(0,10)}.xlsx`);
+      XLSX.utils.book_append_sheet(wb, ws, "CDN節點清單");
+      XLSX.writeFile(wb, `CDN_Nodes_${new Date().toISOString().slice(0, 10)}.xlsx`);
     }
 
-    document.getElementById('fileInput').addEventListener('change', function(e) {
+    function handleFileImport(e) {
       const file = e.target.files[0];
       if (!file) return;
       const reader = new FileReader();
-      reader.onload = async function(evt) {
-        const data = new Uint8Array(evt.target.result);
-        const workbook = XLSX.read(data, { type: 'array' });
-        const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-        const jsonData = XLSX.utils.sheet_to_json(firstSheet, { defval: '' });
-        if (jsonData.length > 0) {
-          const operator = (localStorage.getItem('cdn_operator_name') || '未具名').toLowerCase();
-          const oldCount = records.length;
-          records = jsonData.map(r => ({
-            '站點': r['站點'] || '',
-            'IP防護域名': r['IP防護域名'] || '',
-            '對應AIP': r['對應AIP'] || '',
-            '白名單IP': r['白名單IP(我們專用nginx)'] || r['白名單IP'] || '',
-            '業主提交IP': r['業主提交IP'] || ''
-          }));
-          const logEntry = {
-            '時間': formatTimestamp(),
-            '操作者': operator,
-            '變更前內容': `【批次匯入覆蓋】原本共 ${oldCount} 筆資料`,
-            '變更後內容': `【批次匯入覆蓋】檔案「${file.name}」，共 ${records.length} 筆資料`
-          };
+      reader.onload = function(evt) {
+        try {
+          if (file.name.endsWith('.json')) {
+            const imported = JSON.parse(evt.target.result);
+            if (Array.isArray(imported)) records = imported;
+          } else {
+            const wb = XLSX.read(evt.target.result, { type: 'binary' });
+            const firstSheet = wb.Sheets[wb.SheetNames[0]];
+            records = XLSX.utils.sheet_to_json(firstSheet);
+          }
+          updateStats();
           renderTable();
-          await saveToCloud(logEntry, false);
+          alert(`成功匯入 ${records.length} 筆資料，請點擊「同步雲端」儲存。`);
+        } catch (err) {
+          alert("檔案解析失敗，請確認格式是否正確。");
         }
+        e.target.value = '';
       };
-      reader.readAsArrayBuffer(file);
-    });
+      if (file.name.endsWith('.json')) {
+        reader.readAsText(file);
+      } else {
+        reader.readAsBinaryString(file);
+      }
+    }
 
-    checkLogin();
+    window.onload = checkLogin;
   </script>
 </body>
 </html>
