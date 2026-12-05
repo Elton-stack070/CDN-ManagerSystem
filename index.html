@@ -636,7 +636,6 @@
       const searchTokens = parseSearchTokens(rawSearch);
       const wlFilter = document.getElementById('whitelistFilter').value;
 
-      // 更新清除按鈕與多筆條件提示徽章
       const clearBtn = document.getElementById('clearSearchBtn');
       const tokenBadge = document.getElementById('searchTokenBadge');
       const tokenCountEl = document.getElementById('searchTokenCount');
@@ -684,7 +683,6 @@
         emptyState.classList.add('hidden');
         tbody.innerHTML = filtered.map(({ item, idx }) => {
           const ips = parseIpList(item['業主提交IP']);
-          // 若有搜尋條件，優先把命中的 IP 排在預覽前列方便檢視
           let displayIps = ips;
           if (searchTokens.length > 0) {
             const matchedIps = ips.filter(ip => searchTokens.some(t => ip.toLowerCase().includes(t) || (/^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/.test(t) && matchIpOrCidr(ip, t))));
@@ -749,7 +747,6 @@
       }
     }
 
-    // 新增 / 編輯 Modal 操作
     function openModal(idx = -1) {
       document.getElementById('editIndex').value = idx;
       if (idx === -1) {
@@ -845,41 +842,45 @@
       await saveToCloud(logEntry, true);
     }
 
-    // 檢視詳情 Modal
+    // 檢視詳情 Modal（已移除白名單 IP 欄位，保留深色 IP 列表樣式）
     function viewRecord(idx) {
-  const r = records[idx];
-  if (!r) return;
-  const ips = parseIpList(r['業主提交IP']);
-  document.getElementById('viewSiteBadge').innerText = r['站點'] || '-';
-  document.getElementById('viewContent').innerHTML = `
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
-      <div>
-        <span class="text-xs text-slate-500 block">IP防護域名</span>
-        <span class="font-mono font-medium text-indigo-600">${escapeHtml(r['IP防護域名'] || '-')}</span>
-      </div>
-      <div>
-        <span class="text-xs text-slate-500 block">對應 AIP</span>
-        <span class="font-mono font-medium">${escapeHtml(r['對應AIP'] || '-')}</span>
-      </div>
-    </div>
-    <div>
-      <div class="flex justify-between items-center mb-2">
-        <span class="text-xs font-semibold text-slate-600">業主提交 IP 完整列表（共 ${ips.length} 筆）</span>
-      </div>
-      <div class="bg-slate-900 text-slate-100 p-3.5 rounded-xl font-mono text-xs leading-relaxed max-h-60 overflow-y-auto space-y-1">
-        ${ips.length > 0 ? ips.map(ip => `<div>${escapeHtml(ip)}</div>`).join('') : '<div class="text-slate-400">無資料</div>'}
-      </div>
-    </div>
-  `;
+      const r = records[idx];
+      if (!r) return;
+      const ips = parseIpList(r['業主提交IP']);
+      document.getElementById('viewSiteBadge').innerText = r['站點'] || '-';
+      document.getElementById('viewContent').innerHTML = `
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
+          <div>
+            <span class="text-xs text-slate-500 block">IP防護域名</span>
+            <span class="font-mono font-medium text-indigo-600">${escapeHtml(r['IP防護域名'] || '-')}</span>
+          </div>
+          <div>
+            <span class="text-xs text-slate-500 block">對應 AIP</span>
+            <span class="font-mono font-medium">${escapeHtml(r['對應AIP'] || '-')}</span>
+          </div>
+        </div>
+        <div>
+          <div class="flex justify-between items-center mb-2">
+            <span class="text-xs font-semibold text-slate-600">業主提交 IP 完整列表（共 ${ips.length} 筆）</span>
+          </div>
+          <div class="bg-slate-900 text-slate-100 p-3.5 rounded-xl font-mono text-xs leading-relaxed max-h-60 overflow-y-auto space-y-1">
+            ${ips.length > 0 ? ips.map(ip => `<div>${escapeHtml(ip)}</div>`).join('') : '<div class="text-slate-400">無資料</div>'}
+          </div>
+        </div>
+      `;
 
-  const copyBtn = document.getElementById('copyAllIpsBtn');
-  copyBtn.onclick = () => copyText(ips.join('\n'), copyBtn);
+      const copyBtn = document.getElementById('copyAllIpsBtn');
+      copyBtn.onclick = () => copyText(ips.join('\n'), copyBtn);
 
-  document.getElementById('viewModal').classList.remove('hidden');
-  document.getElementById('viewModal').classList.add('flex');
-}
+      document.getElementById('viewModal').classList.remove('hidden');
+      document.getElementById('viewModal').classList.add('flex');
+    }
 
-    // 站點操作紀錄 Modal
+    function closeViewModal() {
+      document.getElementById('viewModal').classList.add('hidden');
+      document.getElementById('viewModal').classList.remove('flex');
+    }
+
     function openLogsModal(siteName) {
       document.getElementById('logsModalTitle').innerText = `站點操作紀錄：${siteName}`;
       const siteLogs = operationLogs.filter(l => String(l.site || '').trim() === String(siteName || '').trim() && l.action !== 'DELETE');
@@ -910,7 +911,6 @@
       document.getElementById('logsModal').classList.remove('flex');
     }
 
-    // 全局刪除紀錄 Modal
     function openDeleteLogsModal() {
       document.getElementById('deleteLogSearchInput').value = '';
       renderDeleteLogs();
@@ -950,7 +950,6 @@
       }
     }
 
-    // 匯出與匯入 Excel / JSON
     function exportToExcel() {
       const ws = XLSX.utils.json_to_sheet(records);
       const wb = XLSX.utils.book_new();
