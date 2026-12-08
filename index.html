@@ -440,9 +440,21 @@
       table.classList.add('hidden');
       empty.classList.add('hidden');
 
+      // 診斷用：分階段記錄，失敗時顯示是哪一步出錯
+      let stage = '1. 連線 (fetch)';
+      let rawText = '';
+      let httpInfo = '';
       try {
-        const res = await fetch(GAS_API_URL);
-        const data = await res.json();
+        const res = await fetch(GAS_API_URL, { cache: 'no-store' });
+        httpInfo = `HTTP ${res.status} ${res.statusText}
+最終網址: ${res.url}
+Content-Type: ${res.headers.get('content-type')}`;
+
+        stage = '2. 讀取回應內容';
+        rawText = await res.text();
+
+        stage = '3. 解析 JSON';
+        const data = JSON.parse(rawText);
         if (Array.isArray(data)) {
           records = data;
           operationLogs = [];
@@ -450,13 +462,48 @@
           records = Array.isArray(data.records) ? data.records : [];
           operationLogs = Array.isArray(data.logs) ? data.logs : [];
         }
+
+        stage = '4. 更新統計 (updateStats)';
         loader.classList.add('hidden');
         updateStats();
+
+        stage = '5. 繪製表格 (renderTable)';
         renderTable();
+
+        if (records.length === 0) {
+          alert(`【診斷】連線成功，但 records 為 0 筆。
+
+${httpInfo}
+
+回應開頭:
+${rawText.slice(0, 300)}`);
+        } else {
+          const keys = Object.keys(records[0]).join(', ');
+          console.log(`【診斷】載入成功：${records.length} 筆，欄位：${keys}`);
+        }
       } catch (err) {
-        console.error("載入雲端資料失敗", err);
+        console.error("載入雲端資料失敗", stage, err);
         loader.classList.add('hidden');
-        alert("無法連線至 Google 雲端資料庫。");
+        alert(
+          `【診斷】載入失敗
+
+` +
+          `失敗階段: ${stage}
+` +
+          `錯誤: ${err && err.name}: ${err && err.message}
+
+` +
+          `頁面網址: ${location.href}
+` +
+          `GAS_API_URL: ${GAS_API_URL}
+
+` +
+          `${httpInfo || '(未取得 HTTP 回應)'}
+
+` +
+          `回應開頭:
+${rawText ? rawText.slice(0, 300) : '(無)'}`
+        );
       }
     }
 
@@ -791,7 +838,7 @@
       });
       const dupIps = [...new Set(inputIps.filter(ip => boundMap.has(ip)))];
       if (dupIps.length > 0) {
-        alert(`该IP已绑定，请重新提交\n\n${dupIps.map(ip => `${ip}（站点：${boundMap.get(ip)}）`).join('\n')}`);
+        alert(`該IP已綁定，請重新提交\n\n${dupIps.map(ip => `${ip}（站点：${boundMap.get(ip)}）`).join('\n')}`);
         return; // 不關閉 Modal，不寫入、不同步
       }
 
