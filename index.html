@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>業主自建 CDN 節點與白名單管理系統</title>
+  <link rel="icon" href="data:,">
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
   <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet" />
@@ -64,6 +65,8 @@
           <span class="hidden xl:inline">重新載入</span>
         </button>
 
+        <span id="syncStatus" class="hidden"></span>
+
         <label class="cursor-pointer bg-slate-700 hover:bg-slate-600 px-3 py-2 rounded-lg transition flex items-center gap-1.5 shrink-0">
           <i class="fa-solid fa-file-import text-sky-400"></i>
           <span class="hidden md:inline">匯入</span>
@@ -75,7 +78,7 @@
           <span class="hidden md:inline">匯出 Excel</span>
         </button>
 
-        <button id="saveCloudBtn" onclick="saveToCloud(null, false)" class="bg-sky-600 hover:bg-sky-500 px-3 py-2 rounded-lg transition flex items-center gap-1.5 shadow-sm font-medium shrink-0">
+        <button id="saveCloudBtn" onclick="if (ensureFresh()) saveToCloud(null, false)" class="bg-sky-600 hover:bg-sky-500 px-3 py-2 rounded-lg transition flex items-center gap-1.5 shadow-sm font-medium shrink-0">
           <i class="fa-brands fa-google-drive"></i>
           <span>同步雲端</span>
         </button>
@@ -431,14 +434,110 @@
       };
     }
 
+    // ===== 本機暫存（先顯示上次資料，背景再向雲端更新）=====
+    const LOCAL_CACHE_KEY = 'cdn_data_cache_v1';
+    let isFreshLoaded = false; // 是否已取得雲端最新資料；未取得前禁止任何寫入，避免用舊資料覆蓋雲端
+    let isLoading = false;
+    let isSaving = false;
+
+    function readLocalCache() {
+      try {
+        const c = JSON.parse(localStorage.getItem(LOCAL_CACHE_KEY));
+        if (c && Array.isArray(c.records)) return c;
+      } catch (e) {}
+      return null;
+    }
+
+    function writeLocalCache() {
+      try {
+        localStorage.setItem(LOCAL_CACHE_KEY, JSON.stringify({
+          records: records,
+          logs: operationLogs,
+          savedAt: formatTimestamp()
+        }));
+      } catch (e) {
+        console.warn('寫入本機暫存失敗', e);
+      }
+    }
+
+    let syncStatusTimer = null;
+    function setSyncStatus(state, text) {
+      const el = document.getElementById('syncStatus');
+      if (!el) return;
+      clearTimeout(syncStatusTimer);
+      if (!state) {
+        el.className = 'hidden';
+        el.innerHTML = '';
+        return;
+      }
+      const styles = {
+        loading: 'bg-sky-900/60 text-sky-200 border border-sky-700',
+        error: 'bg-rose-900/60 text-rose-200 border border-rose-700',
+        ok: 'bg-emerald-900/60 text-emerald-200 border border-emerald-700'
+      };
+      const icons = {
+        loading: '<i class="fa-solid fa-spinner fa-spin mr-1"></i>',
+        error: '<i class="fa-solid fa-triangle-exclamation mr-1"></i>',
+        ok: '<i class="fa-solid fa-check mr-1"></i>'
+      };
+      el.className = `text-[11px] px-2 py-1 rounded-md shrink-0 whitespace-nowrap ${styles[state]}`;
+      el.innerHTML = icons[state] + escapeHtml(text);
+      if (state === 'ok') {
+        syncStatusTimer = setTimeout(() => setSyncStatus(null), 2000);
+      }
+    }
+
+    // 寫入類操作前檢查：尚未取得雲端最新資料時不允許操作
+    function ensureFresh() {
+      if (isSaving) {
+        alert('正在儲存至雲端，請稍候再操作。');
+        return false;
+      }
+      if (!isFreshLoaded) {
+        alert('資料仍在與雲端同步，請等右上角同步完成後再操作。');
+        return false;
+      }
+      return true;
+    }
+
     async function loadDataFromCloud() {
+      if (isLoading) return;
+      if (isSaving) {
+        alert('正在儲存至雲端，請等儲存完成後再重新載入。');
+        return;
+      }
+      isLoading = true;
+      isFreshLoaded = false;
+
       const loader = document.getElementById('loadingIndicator');
       const table = document.getElementById('mainTable');
       const empty = document.getElementById('emptyState');
 
-      loader.classList.remove('hidden');
-      table.classList.add('hidden');
-      empty.classList.add('hidden');
+      // 畫面上還沒有資料時，先用本機暫存顯示
+      let usingCache = false;
+      let cachedAt = '';
+      if (records.length === 0) {
+        const cached = readLocalCache();
+        if (cached) {
+          records = cached.records;
+          operationLogs = Array.isArray(cached.logs) ? cached.logs : [];
+          usingCache = true;
+          cachedAt = cached.savedAt || '';
+        }
+      }
+      const showingSomething = records.length > 0;
+
+      if (showingSomething) {
+        loader.classList.add('hidden');
+        updateStats();
+        renderTable();
+        setSyncStatus('loading', usingCache ? `暫存資料 (${cachedAt})，同步中…` : '同步中…');
+      } else {
+        loader.classList.remove('hidden');
+        table.classList.add('hidden');
+        empty.classList.add('hidden');
+        setSyncStatus('loading', '同步中…');
+      }
 
       // 診斷用：分階段記錄，失敗時顯示是哪一步出錯
       let stage = '1. 連線 (fetch)';
@@ -446,9 +545,7 @@
       let httpInfo = '';
       try {
         const res = await fetch(GAS_API_URL, { cache: 'no-store' });
-        httpInfo = `HTTP ${res.status} ${res.statusText}
-最終網址: ${res.url}
-Content-Type: ${res.headers.get('content-type')}`;
+        httpInfo = `HTTP ${res.status} ${res.statusText}\n最終網址: ${res.url}\nContent-Type: ${res.headers.get('content-type')}`;
 
         stage = '2. 讀取回應內容';
         rawText = await res.text();
@@ -470,50 +567,46 @@ Content-Type: ${res.headers.get('content-type')}`;
         stage = '5. 繪製表格 (renderTable)';
         renderTable();
 
+        isFreshLoaded = true;
+        writeLocalCache();
+        setSyncStatus('ok', '已同步');
+
         if (records.length === 0) {
-          alert(`【診斷】連線成功，但 records 為 0 筆。
-
-${httpInfo}
-
-回應開頭:
-${rawText.slice(0, 300)}`);
-        } else {
-          const keys = Object.keys(records[0]).join(', ');
-          console.log(`【診斷】載入成功：${records.length} 筆，欄位：${keys}`);
+          alert(`【診斷】連線成功，但 records 為 0 筆。\n\n${httpInfo}\n\n回應開頭:\n${rawText.slice(0, 300)}`);
         }
       } catch (err) {
         console.error("載入雲端資料失敗", stage, err);
         loader.classList.add('hidden');
+        setSyncStatus('error', showingSomething ? '同步失敗，目前顯示暫存資料（不可編輯）' : '同步失敗');
         alert(
-          `【診斷】載入失敗
-
-` +
-          `失敗階段: ${stage}
-` +
-          `錯誤: ${err && err.name}: ${err && err.message}
-
-` +
-          `頁面網址: ${location.href}
-` +
-          `GAS_API_URL: ${GAS_API_URL}
-
-` +
-          `${httpInfo || '(未取得 HTTP 回應)'}
-
-` +
-          `回應開頭:
-${rawText ? rawText.slice(0, 300) : '(無)'}`
+          `【診斷】載入失敗\n\n` +
+          `失敗階段: ${stage}\n` +
+          `錯誤: ${err && err.name}: ${err && err.message}\n\n` +
+          `頁面網址: ${location.href}\n` +
+          `GAS_API_URL: ${GAS_API_URL}\n\n` +
+          `${httpInfo || '(未取得 HTTP 回應)'}\n\n` +
+          `回應開頭:\n${rawText ? rawText.slice(0, 300) : '(無)'}`
         );
+      } finally {
+        isLoading = false;
       }
     }
 
     async function saveToCloud(logEntry = null, silent = true) {
+      // 未取得雲端最新資料時禁止寫入，避免用暫存或空資料覆蓋整張表
+      if (!isFreshLoaded) {
+        alert('資料尚未與雲端同步完成，無法儲存。請先按「重新載入」。');
+        return;
+      }
+
       const saveBtn = document.getElementById('saveCloudBtn');
       if (saveBtn) saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>同步中...</span>';
-      
+      isSaving = true;
+
       if (logEntry) {
         operationLogs.unshift(logEntry);
       }
+      writeLocalCache();
 
       try {
         await fetch(GAS_API_URL, {
@@ -530,6 +623,7 @@ ${rawText ? rawText.slice(0, 300) : '(無)'}`
         console.error("同步失敗", err);
         alert("儲存至雲端失敗。");
       } finally {
+        isSaving = false;
         if (saveBtn) saveBtn.innerHTML = '<i class="fa-brands fa-google-drive"></i><span>同步雲端</span>';
       }
     }
@@ -795,6 +889,7 @@ ${rawText ? rawText.slice(0, 300) : '(無)'}`
     }
 
     function openModal(idx = -1) {
+      if (!ensureFresh()) return;
       document.getElementById('editIndex').value = idx;
       if (idx === -1) {
         document.getElementById('modalTitle').innerText = '新增站點資料';
@@ -838,7 +933,7 @@ ${rawText ? rawText.slice(0, 300) : '(無)'}`
       });
       const dupIps = [...new Set(inputIps.filter(ip => boundMap.has(ip)))];
       if (dupIps.length > 0) {
-        alert(`該IP已綁定，請重新提交\n\n${dupIps.map(ip => `${ip}（站点：${boundMap.get(ip)}）`).join('\n')}`);
+        alert(`该IP已绑定，请重新提交\n\n${dupIps.map(ip => `${ip}（站点：${boundMap.get(ip)}）`).join('\n')}`);
         return; // 不關閉 Modal，不寫入、不同步
       }
 
@@ -884,6 +979,7 @@ ${rawText ? rawText.slice(0, 300) : '(無)'}`
     async function deleteRecord(idx) {
       const target = records[idx];
       if (!target) return;
+      if (!ensureFresh()) return;
       if (!confirm(`確定要刪除站點「${target['站點']}」嗎？此操作將寫入刪除紀錄。`)) return;
 
       const operator = localStorage.getItem('cdn_operator_name') || 'unknown';
@@ -1030,6 +1126,7 @@ ${rawText ? rawText.slice(0, 300) : '(無)'}`
     function handleFileImport(e) {
       const file = e.target.files[0];
       if (!file) return;
+      if (!ensureFresh()) { e.target.value = ''; return; }
       const reader = new FileReader();
       reader.onload = function(evt) {
         try {
