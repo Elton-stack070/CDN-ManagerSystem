@@ -780,23 +780,20 @@
       e.preventDefault();
       const idx = parseInt(document.getElementById('editIndex').value, 10);
       const operator = localStorage.getItem('cdn_operator_name') || 'unknown';
-      const cleanedIps = parseIpList(document.getElementById('fieldClientIps').value).join('\n');
-    
-    // 检查 IP 是否已被其他站点绑定（编辑时排除自己）
-    const inputIps = parseIpList(document.getElementById('fieldClientIps').value);
-    const boundMap = new Map();
-    records.forEach((r, i) => {
-      idx !== -1 && if (i === idx) return;
-      parseIpList(r['業主提交IP']).forEach(ip => boundMap.set(ip, r['站點']));
-    });
-    const dupIps = [...new Set(inputIps.filter(ip => boundMap.has(ip)))];
-    if (dupIps.length > 0) {
-      alert(`该IP已绑定，请重新提交
+      const inputIps = parseIpList(document.getElementById('fieldClientIps').value);
+      const cleanedIps = inputIps.join('\n');
 
-    ${dupIps.map(ip => `${ip}（站点：${boundMap.get(ip)}）`).join('
-    ')}`);
-      return; // 不关闭 Modal，也不写入、不同步
-    }
+      // 檢查 IP 是否已被其他站點綁定（編輯時排除自己）
+      const boundMap = new Map();
+      records.forEach((r, i) => {
+        if (i === idx) return;
+        parseIpList(r['業主提交IP']).forEach(ip => boundMap.set(ip, r['站點']));
+      });
+      const dupIps = [...new Set(inputIps.filter(ip => boundMap.has(ip)))];
+      if (dupIps.length > 0) {
+        alert(`该IP已绑定，请重新提交\n\n${dupIps.map(ip => `${ip}（站点：${boundMap.get(ip)}）`).join('\n')}`);
+        return; // 不關閉 Modal，不寫入、不同步
+      }
 
       const newObj = {
         '站點': document.getElementById('fieldSite').value.trim(),
