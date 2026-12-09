@@ -667,7 +667,7 @@
     }
 
     // ===== 匯入比對：以「站點代號」（不分大小寫）對應雲端與檔案的每一筆 =====
-    //   檔案有、雲端沒有 → 新增；兩邊都有但內容不同 → 修改；雲端有、檔案沒有 → 刪除；內容相同 → 不動
+    //   檔案有、雲端沒有 → 新增；兩邊都有但內容不同 → 修改；內容相同 → 不動；雲端有、檔案沒有 → 保留不動（不刪除）
     // 檔案裡整欄都沒有的欄位（例如舊檔沒有「備註」欄）不比對，保留雲端原值。
     // GAS 端有同一套邏輯，實際同步時會用試算表當下最新資料重新比對，以 GAS 結果為準。
     const DATA_FIELDS = ['站點', 'IP防護域名', '對應AIP', '白名單IP', '業主提交IP', '備註'];
@@ -702,7 +702,7 @@
     function diffImport(cloud, imported, columns) {
       const impMap = new Map(imported.map(r => [normKey(r['站點']), r]));
       const cloudKeys = new Set();
-      const creates = [], updates = [], deletes = [], finalList = [];
+      const creates = [], updates = [], finalList = [];
       let same = 0;
 
       cloud.forEach(c => {
@@ -710,7 +710,13 @@
         if (!k) return;
         cloudKeys.add(k);
         const imp = impMap.get(k);
-        if (!imp) { deletes.push(c); return; }
+        if (!imp) {
+          // 檔案沒有的站點：保留不動
+          const keep = {};
+          DATA_FIELDS.forEach(f => { keep[f] = normField(f, c[f]); });
+          finalList.push(keep);
+          return;
+        }
         const merged = {};
         DATA_FIELDS.forEach(f => { merged[f] = columns.includes(f) ? imp[f] : normField(f, c[f]); });
         merged['站點'] = normField('站點', c['站點']); // 站點不分大小寫，沿用雲端原本寫法
@@ -727,7 +733,7 @@
         finalList.push(rec);
       });
 
-      return { creates, updates, deletes, same, finalList };
+      return { creates, updates, same, untouched: cloud.filter(c => normKey(c['站點']) && !impMap.has(normKey(c['站點']))).length, finalList };
     }
 
     // 檢查同步後的整份資料：IP防護域名、業主 IP 不可重複
@@ -756,12 +762,12 @@
       const lines = [];
       lines.push(`新增 ${plan.creates.length} 筆${plan.creates.length ? '：' + listSites(plan.creates, r => r['站點']) : ''}`);
       lines.push(`修改 ${plan.updates.length} 筆${plan.updates.length ? '：' + listSites(plan.updates, u => u.record['站點']) : ''}`);
-      lines.push(`刪除 ${plan.deletes.length} 筆${plan.deletes.length ? '：' + listSites(plan.deletes, r => r['站點']) : ''}`);
       lines.push(`不變 ${plan.same} 筆`);
+      lines.push(`檔案中沒有、保留不動 ${plan.untouched} 筆`);
       return lines.join('\n');
     }
 
-    // 「同步雲端」按鈕：有匯入資料時，只把差異的部分新增／修改／刪除；平常只是拉取雲端最新資料
+    // 「同步雲端」按鈕：有匯入資料時，只把差異的部分新增／修改（不刪除）；平常只是拉取雲端最新資料
     async function syncCloudButton() {
       if (isSaving) {
         alert('正在儲存至雲端，請稍候再操作。');
@@ -773,10 +779,7 @@
       }
 
       const plan = diffImport(importPlan.cloud, importPlan.records, importPlan.columns);
-      const warnDelete = plan.deletes.length
-        ? `\n\n⚠ 雲端有、檔案沒有的 ${plan.deletes.length} 個站點將被刪除（會寫入刪除紀錄）。`
-        : '';
-      if (!confirm(`依匯入檔案同步至雲端，只會處理有差異的部分：\n\n${describePlan(plan)}${warnDelete}\n\n確定要同步嗎？`)) return;
+      if (!confirm(`依匯入檔案同步至雲端，只會新增或修改有差異的站點，不會刪除任何站點：\n\n${describePlan(plan)}\n\n確定要同步嗎？`)) return;
 
       const operator = localStorage.getItem('cdn_operator_name') || 'unknown';
       const r = await syncOperation({
@@ -788,7 +791,7 @@
       });
       if (r.ok) {
         const s = r.result.importResult || {};
-        alert(`同步完成：新增 ${s.created || 0} 筆、修改 ${s.updated || 0} 筆、刪除 ${s.deleted || 0} 筆。`);
+        alert(`同步完成：新增 ${s.created || 0} 筆、修改 ${s.updated || 0} 筆。`);
       } else {
         alert(`同步失敗，匯入已取消，雲端資料未變更。\n請修正檔案後重新匯入。\n\n原因：${r.message}`);
       }
@@ -1385,8 +1388,8 @@
             alert(`匯入失敗，雲端資料未變更。\n\n${err}`);
             return;
           }
-          if (!plan.creates.length && !plan.updates.length && !plan.deletes.length) {
-            alert(`匯入的資料與雲端完全相同（共 ${plan.same} 筆），不需要同步。`);
+          if (!plan.creates.length && !plan.updates.length) {
+            alert(`匯入檔案的 ${plan.same} 筆資料與雲端完全相同，不需要同步。`);
             return;
           }
 
