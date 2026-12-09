@@ -597,40 +597,72 @@
       }
     }
 
-    async function saveToCloud(logEntry = null, silent = true) {
+    // snapshot：修改前的 records 副本。儲存失敗時用它還原畫面，避免「畫面改了、雲端沒改」
+    async function saveToCloud(logEntry = null, silent = true, snapshot = null) {
+      const restore = () => {
+        if (!snapshot) return;
+        records = snapshot;
+        updateStats();
+        renderTable();
+      };
+
       // 未取得雲端最新資料時禁止寫入，避免用暫存或空資料覆蓋整張表
       if (!isFreshLoaded) {
-        alert('資料尚未與雲端同步完成，無法儲存。請先按「重新載入」。');
-        return;
+        restore();
+        setSyncStatus('error', '尚未與雲端同步，修改未儲存');
+        alert('資料尚未與雲端同步完成，修改未儲存。請先按「重新載入」。');
+        return false;
       }
 
       const saveBtn = document.getElementById('saveCloudBtn');
       if (saveBtn) saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>同步中...</span>';
       isSaving = true;
+      setSyncStatus('loading', '儲存至雲端中…');
 
-      if (logEntry) {
-        operationLogs.unshift(logEntry);
-      }
-      writeLocalCache();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 60000);
+      let ok = false;
+      let errMsg = '';
 
       try {
-        await fetch(GAS_API_URL, {
+        // 不用 no-cors、不設 Content-Type（瀏覽器預設 text/plain），不會觸發 CORS 預檢，且能讀到 GAS 回應
+        const res = await fetch(GAS_API_URL, {
           method: "POST",
-          mode: "no-cors",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            records: records,
-            log: logEntry
-          })
+          body: JSON.stringify({ records: records, log: logEntry }),
+          signal: controller.signal
         });
-        if (!silent) alert("已成功同步並儲存至 Google 雲端試算表！");
+        const text = await res.text();
+        let result = null;
+        try { result = JSON.parse(text); } catch (e) {}
+
+        if (result && result.status === 'success') {
+          ok = true;
+        } else {
+          errMsg = result && result.message
+            ? result.message
+            : `HTTP ${res.status}，回應非預期內容：${text.slice(0, 200)}`;
+        }
       } catch (err) {
-        console.error("同步失敗", err);
-        alert("儲存至雲端失敗。");
+        errMsg = err && err.name === 'AbortError' ? '等待超過 60 秒未回應' : `${err && err.name}: ${err && err.message}`;
       } finally {
+        clearTimeout(timer);
         isSaving = false;
         if (saveBtn) saveBtn.innerHTML = '<i class="fa-brands fa-google-drive"></i><span>同步雲端</span>';
       }
+
+      if (ok) {
+        if (logEntry) operationLogs.unshift(logEntry);
+        writeLocalCache();
+        setSyncStatus('ok', `已儲存至雲端 ${formatTimestamp().slice(11)}`);
+        if (!silent) alert("已成功同步並儲存至 Google 雲端試算表！");
+        return true;
+      }
+
+      console.error("同步失敗", errMsg);
+      restore();
+      setSyncStatus('error', '儲存失敗，修改已還原');
+      alert(`儲存至雲端失敗${snapshot ? '，畫面上的修改已還原，請重新操作' : ''}。\n\n原因：${errMsg}`);
+      return false;
     }
 
     function parseIpList(ipStr) {
@@ -955,6 +987,7 @@
         '備註': document.getElementById('fieldNote').value.trim()
       };
 
+      const snapshot = records.slice();
       let logEntry = null;
       if (idx === -1) {
         records.push(newObj);
@@ -983,7 +1016,7 @@
       closeModal();
       updateStats();
       renderTable();
-      await saveToCloud(logEntry, true);
+      await saveToCloud(logEntry, true, snapshot);
     }
 
     async function deleteRecord(idx) {
@@ -1002,10 +1035,11 @@
         after: '(已刪除)'
       };
 
+      const snapshot = records.slice();
       records.splice(idx, 1);
       updateStats();
       renderTable();
-      await saveToCloud(logEntry, true);
+      await saveToCloud(logEntry, true, snapshot);
     }
 
     // 檢視詳情 Modal（移除白名單 IP 欄位，保留最初的多欄網格與複製按鈕樣式）
