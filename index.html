@@ -736,20 +736,15 @@
       return { creates, updates, same, untouched: cloud.filter(c => normKey(c['站點']) && !impMap.has(normKey(c['站點']))).length, finalList };
     }
 
-    // 檢查同步後的整份資料：IP防護域名、業主 IP 不可重複
+    // 檢查同步後的整份資料：IP防護域名不可重複（業主提交 IP 允許不同站點重複綁定）
     function validateFinalList(list) {
       const domainMap = new Map();
-      const ipMap = new Map();
       list.forEach(r => {
         const d = normKey(r['IP防護域名']);
         if (d) (domainMap.get(d) || domainMap.set(d, []).get(d)).push(r['站點']);
-        new Set(parseIpList(r['業主提交IP'])).forEach(ip => (ipMap.get(ip) || ipMap.set(ip, []).get(ip)).push(r['站點']));
       });
-      const fmt = (map) => [...map].filter(([, s]) => s.length > 1).slice(0, 10).map(([k, s]) => `${k}（站點：${s.join('、')}）`);
-      const dupDomains = fmt(domainMap);
+      const dupDomains = [...domainMap].filter(([, s]) => s.length > 1).slice(0, 10).map(([k, s]) => `${k}（站點：${s.join('、')}）`);
       if (dupDomains.length) return `IP防護域名重複，請重新確認\n\n${dupDomains.join('\n')}`;
-      const dupIps = fmt(ipMap);
-      if (dupIps.length) return `該IP已存在，請重新確認\n\n${dupIps.join('\n')}`;
       return null;
     }
 
@@ -1137,16 +1132,7 @@
         return;
       }
 
-      // 檢查 IP 是否已被其他站點綁定（編輯時排除自己）
-      const boundMap = new Map();
-      others.forEach(r => {
-        parseIpList(r['業主提交IP']).forEach(ip => boundMap.set(ip, r['站點']));
-      });
-      const dupIps = [...new Set(inputIps.filter(ip => boundMap.has(ip)))];
-      if (dupIps.length > 0) {
-        alert(`該IP已存在，請重新確認\n\n${dupIps.map(ip => `${ip}（站點：${boundMap.get(ip)}）`).join('\n')}`);
-        return; // 不關閉 Modal，不寫入、不同步
-      }
+      // 業主提交 IP 允許不同站點重複綁定，不檢查
 
       const newObj = {
         '站點': document.getElementById('fieldSite').value.trim(),
