@@ -78,7 +78,7 @@
           <span class="hidden md:inline">匯出 Excel</span>
         </button>
 
-        <button id="saveCloudBtn" onclick="if (ensureFresh()) saveToCloud(null, false)" class="bg-sky-600 hover:bg-sky-500 px-3 py-2 rounded-lg transition flex items-center gap-1.5 shadow-sm font-medium shrink-0">
+        <button id="saveCloudBtn" onclick="syncCloudButton()" class="bg-sky-600 hover:bg-sky-500 px-3 py-2 rounded-lg transition flex items-center gap-1.5 shadow-sm font-medium shrink-0">
           <i class="fa-brands fa-google-drive"></i>
           <span>同步雲端</span>
         </button>
@@ -213,7 +213,6 @@
         </button>
       </div>
       <form id="dataForm" onsubmit="saveRecord(event)" class="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
-        <input type="hidden" id="editIndex" value="-1" />
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label class="block text-xs font-semibold text-slate-600 mb-1">站點代號 *</label>
@@ -247,7 +246,7 @@
         </div>
         <div class="pt-4 border-t border-slate-200 flex justify-end gap-3">
           <button type="button" onclick="closeModal()" class="px-4 py-2 border border-slate-300 rounded-lg text-sm text-slate-600 hover:bg-slate-50">取消</button>
-          <button type="submit" class="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium shadow-sm">確認並同步雲端</button>
+          <button type="submit" id="modalSubmitBtn" class="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium shadow-sm">確認並同步雲端</button>
         </div>
       </form>
     </div>
@@ -502,6 +501,10 @@
         alert('資料仍在與雲端同步，請等右上角同步完成後再操作。');
         return false;
       }
+      if (pendingImport) {
+        alert('匯入的資料尚未同步。請先按「同步雲端」覆蓋雲端，或按「重新載入」放棄匯入。');
+        return false;
+      }
       return true;
     }
 
@@ -513,6 +516,11 @@
       }
       isLoading = true;
       isFreshLoaded = false;
+      if (pendingImport) {
+        pendingImport = false;
+        importPlan = null;
+        records = []; // 放棄匯入的資料，改用雲端資料
+      }
 
       const loader = document.getElementById('loadingIndicator');
       const table = document.getElementById('mainTable');
@@ -597,23 +605,12 @@
       }
     }
 
-    // snapshot：修改前的 records 副本。儲存失敗時用它還原畫面，避免「畫面改了、雲端沒改」
-    async function saveToCloud(logEntry = null, silent = true, snapshot = null) {
-      const restore = () => {
-        if (!snapshot) return;
-        records = snapshot;
-        updateStats();
-        renderTable();
-      };
+    // ===== 寫入雲端：每次只送出「這一筆操作」，由 GAS 套用到試算表目前最新的資料上 =====
+    // 這樣 A 先儲存、B 未重新整理就儲存時，B 的操作只會影響 B 改的那一筆，不會覆蓋 A 的資料。
+    // GAS 成功或失敗都會回傳試算表最新的全部資料，畫面會一併更新成最新狀態。
+    let pendingImport = false; // 匯入檔案後、尚未按「同步雲端」覆蓋前為 true
 
-      // 未取得雲端最新資料時禁止寫入，避免用暫存或空資料覆蓋整張表
-      if (!isFreshLoaded) {
-        restore();
-        setSyncStatus('error', '尚未與雲端同步，修改未儲存');
-        alert('資料尚未與雲端同步完成，修改未儲存。請先按「重新載入」。');
-        return false;
-      }
-
+    async function syncOperation(payload) {
       const saveBtn = document.getElementById('saveCloudBtn');
       if (saveBtn) saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>同步中...</span>';
       isSaving = true;
@@ -621,26 +618,21 @@
 
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 60000);
-      let ok = false;
+      let result = null;
       let errMsg = '';
 
       try {
         // 不用 no-cors、不設 Content-Type（瀏覽器預設 text/plain），不會觸發 CORS 預檢，且能讀到 GAS 回應
         const res = await fetch(GAS_API_URL, {
           method: "POST",
-          body: JSON.stringify({ records: records, log: logEntry }),
+          body: JSON.stringify(payload),
           signal: controller.signal
         });
         const text = await res.text();
-        let result = null;
         try { result = JSON.parse(text); } catch (e) {}
-
-        if (result && result.status === 'success') {
-          ok = true;
-        } else {
-          errMsg = result && result.message
-            ? result.message
-            : `HTTP ${res.status}，回應非預期內容：${text.slice(0, 200)}`;
+        if (!result || !result.status) {
+          errMsg = `HTTP ${res.status}，回應非預期內容：${text.slice(0, 200)}`;
+          result = null;
         }
       } catch (err) {
         errMsg = err && err.name === 'AbortError' ? '等待超過 60 秒未回應' : `${err && err.name}: ${err && err.message}`;
@@ -650,19 +642,156 @@
         if (saveBtn) saveBtn.innerHTML = '<i class="fa-brands fa-google-drive"></i><span>同步雲端</span>';
       }
 
-      if (ok) {
-        if (logEntry) operationLogs.unshift(logEntry);
+      // GAS 有回傳最新資料就更新畫面（成功或被拒絕都會回傳）
+      if (result && Array.isArray(result.records)) {
+        records = result.records;
+        operationLogs = Array.isArray(result.logs) ? result.logs : [];
+        pendingImport = false;
+        importPlan = null;
+        isFreshLoaded = true;
         writeLocalCache();
-        setSyncStatus('ok', `已儲存至雲端 ${formatTimestamp().slice(11)}`);
-        if (!silent) alert("已成功同步並儲存至 Google 雲端試算表！");
-        return true;
+        updateStats();
+        renderTable();
       }
 
-      console.error("同步失敗", errMsg);
-      restore();
-      setSyncStatus('error', '儲存失敗，修改已還原');
-      alert(`儲存至雲端失敗${snapshot ? '，畫面上的修改已還原，請重新操作' : ''}。\n\n原因：${errMsg}`);
-      return false;
+      if (result && result.status === 'success') {
+        setSyncStatus('ok', `已儲存至雲端 ${formatTimestamp().slice(11)}`);
+        return { ok: true, result };
+      }
+
+      const message = result ? (result.message || '未知錯誤') : errMsg;
+      const code = result ? (result.code || '') : 'NETWORK';
+      console.error('同步失敗', code, message);
+      setSyncStatus('error', '儲存失敗');
+      return { ok: false, code, message };
+    }
+
+    // ===== 匯入比對：以「站點代號」（不分大小寫）對應雲端與檔案的每一筆 =====
+    //   檔案有、雲端沒有 → 新增；兩邊都有但內容不同 → 修改；雲端有、檔案沒有 → 刪除；內容相同 → 不動
+    // 檔案裡整欄都沒有的欄位（例如舊檔沒有「備註」欄）不比對，保留雲端原值。
+    // GAS 端有同一套邏輯，實際同步時會用試算表當下最新資料重新比對，以 GAS 結果為準。
+    const DATA_FIELDS = ['站點', 'IP防護域名', '對應AIP', '白名單IP', '業主提交IP', '備註'];
+    let importPlan = null; // { cloud: 匯入前的雲端資料, records: 整理後的匯入資料, columns: 檔案有的欄位 }
+
+    function normField(field, v) {
+      const s = v === undefined || v === null ? '' : String(v).trim();
+      return field === '業主提交IP' ? parseIpList(s).join('\n') : s;
+    }
+
+    // 整理匯入的原始列：只取系統欄位、去空白、跳過整列空白；檢查站點必填與檔案內重複
+    function prepareImport(rows) {
+      const columns = DATA_FIELDS.filter(f => rows.some(r => r && Object.prototype.hasOwnProperty.call(r, f)));
+      if (!columns.includes('站點')) throw new Error('檔案缺少「站點」欄位，請確認標題列。');
+
+      const out = [];
+      const seen = new Map();
+      rows.forEach((r, i) => {
+        const rec = {};
+        columns.forEach(f => { rec[f] = normField(f, r[f]); });
+        if (columns.every(f => rec[f] === '')) return; // 整列空白
+        const line = i + 2; // Excel 列號（第 1 列是標題）
+        if (!rec['站點']) throw new Error(`第 ${line} 列缺少站點代號。`);
+        const k = normKey(rec['站點']);
+        if (seen.has(k)) throw new Error(`站點重複，請重新確認\n\n檔案第 ${seen.get(k)} 列與第 ${line} 列都是「${rec['站點']}」`);
+        seen.set(k, line);
+        out.push(rec);
+      });
+      return { records: out, columns };
+    }
+
+    function diffImport(cloud, imported, columns) {
+      const impMap = new Map(imported.map(r => [normKey(r['站點']), r]));
+      const cloudKeys = new Set();
+      const creates = [], updates = [], deletes = [], finalList = [];
+      let same = 0;
+
+      cloud.forEach(c => {
+        const k = normKey(c['站點']);
+        if (!k) return;
+        cloudKeys.add(k);
+        const imp = impMap.get(k);
+        if (!imp) { deletes.push(c); return; }
+        const merged = {};
+        DATA_FIELDS.forEach(f => { merged[f] = columns.includes(f) ? imp[f] : normField(f, c[f]); });
+        merged['站點'] = normField('站點', c['站點']); // 站點不分大小寫，沿用雲端原本寫法
+        if (DATA_FIELDS.some(f => normField(f, c[f]) !== merged[f])) updates.push({ base: c, record: merged });
+        else same++;
+        finalList.push(merged);
+      });
+
+      imported.forEach(imp => {
+        if (cloudKeys.has(normKey(imp['站點']))) return;
+        const rec = {};
+        DATA_FIELDS.forEach(f => { rec[f] = columns.includes(f) ? imp[f] : ''; });
+        creates.push(rec);
+        finalList.push(rec);
+      });
+
+      return { creates, updates, deletes, same, finalList };
+    }
+
+    // 檢查同步後的整份資料：IP防護域名、業主 IP 不可重複
+    function validateFinalList(list) {
+      const domainMap = new Map();
+      const ipMap = new Map();
+      list.forEach(r => {
+        const d = normKey(r['IP防護域名']);
+        if (d) (domainMap.get(d) || domainMap.set(d, []).get(d)).push(r['站點']);
+        new Set(parseIpList(r['業主提交IP'])).forEach(ip => (ipMap.get(ip) || ipMap.set(ip, []).get(ip)).push(r['站點']));
+      });
+      const fmt = (map) => [...map].filter(([, s]) => s.length > 1).slice(0, 10).map(([k, s]) => `${k}（站點：${s.join('、')}）`);
+      const dupDomains = fmt(domainMap);
+      if (dupDomains.length) return `IP防護域名重複，請重新確認\n\n${dupDomains.join('\n')}`;
+      const dupIps = fmt(ipMap);
+      if (dupIps.length) return `該IP已存在，請重新確認\n\n${dupIps.join('\n')}`;
+      return null;
+    }
+
+    function listSites(arr, getSite) {
+      const names = arr.map(getSite);
+      return names.length > 10 ? `${names.slice(0, 10).join('、')} …等 ${names.length} 筆` : names.join('、');
+    }
+
+    function describePlan(plan) {
+      const lines = [];
+      lines.push(`新增 ${plan.creates.length} 筆${plan.creates.length ? '：' + listSites(plan.creates, r => r['站點']) : ''}`);
+      lines.push(`修改 ${plan.updates.length} 筆${plan.updates.length ? '：' + listSites(plan.updates, u => u.record['站點']) : ''}`);
+      lines.push(`刪除 ${plan.deletes.length} 筆${plan.deletes.length ? '：' + listSites(plan.deletes, r => r['站點']) : ''}`);
+      lines.push(`不變 ${plan.same} 筆`);
+      return lines.join('\n');
+    }
+
+    // 「同步雲端」按鈕：有匯入資料時，只把差異的部分新增／修改／刪除；平常只是拉取雲端最新資料
+    async function syncCloudButton() {
+      if (isSaving) {
+        alert('正在儲存至雲端，請稍候再操作。');
+        return;
+      }
+      if (!pendingImport || !importPlan) {
+        await loadDataFromCloud();
+        return;
+      }
+
+      const plan = diffImport(importPlan.cloud, importPlan.records, importPlan.columns);
+      const warnDelete = plan.deletes.length
+        ? `\n\n⚠ 雲端有、檔案沒有的 ${plan.deletes.length} 個站點將被刪除（會寫入刪除紀錄）。`
+        : '';
+      if (!confirm(`依匯入檔案同步至雲端，只會處理有差異的部分：\n\n${describePlan(plan)}${warnDelete}\n\n確定要同步嗎？`)) return;
+
+      const operator = localStorage.getItem('cdn_operator_name') || 'unknown';
+      const r = await syncOperation({
+        op: 'import',
+        records: importPlan.records,
+        columns: importPlan.columns,
+        operator: operator,
+        time: formatTimestamp()
+      });
+      if (r.ok) {
+        const s = r.result.importResult || {};
+        alert(`同步完成：新增 ${s.created || 0} 筆、修改 ${s.updated || 0} 筆、刪除 ${s.deleted || 0} 筆。`);
+      } else {
+        alert(`同步失敗，匯入已取消，雲端資料未變更。\n請修正檔案後重新匯入。\n\n原因：${r.message}`);
+      }
     }
 
     function parseIpList(ipStr) {
@@ -928,14 +1057,26 @@
       }
     }
 
+    // 編輯中的站點：以「站點代號」識別（不用陣列索引，因為儲存時畫面資料可能已被其他人的修改更新）
+    let editingKey = null;   // 新增時為 null；編輯時為開啟視窗當下的站點代號
+    let editingBase = null;  // 開啟編輯視窗當下的資料內容，GAS 用來判斷這段期間是否被其他人改過
+
+    function normKey(v) {
+      return String(v || '').trim().toLowerCase();
+    }
+
     function openModal(idx = -1) {
       if (!ensureFresh()) return;
-      document.getElementById('editIndex').value = idx;
+      setModalSaving(false);
       if (idx === -1) {
+        editingKey = null;
+        editingBase = null;
         document.getElementById('modalTitle').innerText = '新增站點資料';
         document.getElementById('dataForm').reset();
       } else {
         const r = records[idx];
+        editingKey = r['站點'] || '';
+        editingBase = { ...r };
         document.getElementById('modalTitle').innerText = `編輯站點：${r['站點'] || ''}`;
         document.getElementById('fieldSite').value = r['站點'] || '';
         document.getElementById('fieldShieldDomain').value = r['IP防護域名'] || '';
@@ -949,7 +1090,18 @@
       document.getElementById('dataModal').classList.add('flex');
     }
 
+    function setModalSaving(saving) {
+      const btn = document.getElementById('modalSubmitBtn');
+      if (!btn) return;
+      btn.disabled = saving;
+      btn.classList.toggle('opacity-60', saving);
+      btn.innerHTML = saving
+        ? '<i class="fa-solid fa-spinner fa-spin mr-1"></i>儲存中...'
+        : '確認並同步雲端';
+    }
+
     function closeModal() {
+      if (isSaving) return; // 儲存中不允許關閉，避免以為取消了其實已送出
       document.getElementById('dataModal').classList.add('hidden');
       document.getElementById('dataModal').classList.remove('flex');
     }
@@ -961,34 +1113,35 @@
 
     async function saveRecord(e) {
       e.preventDefault();
-      const idx = parseInt(document.getElementById('editIndex').value, 10);
+      if (isSaving) return;
+      const isCreate = editingKey === null;
+      // 依站點代號找出目前畫面上的那一筆（找不到代表已被他人刪除，交給 GAS 判斷並回報）
+      const idx = isCreate ? -1 : records.findIndex(r => normKey(r['站點']) === normKey(editingKey));
       const operator = localStorage.getItem('cdn_operator_name') || 'unknown';
       const inputIps = parseIpList(document.getElementById('fieldClientIps').value);
       const cleanedIps = inputIps.join('\n');
 
-      // 檢查站點、IP防護域名是否與其他資料重複（不分大小寫，編輯時排除自己，空白的防護域名不檢查）
-      const norm = v => String(v || '').trim().toLowerCase();
-      const inputSite = norm(document.getElementById('fieldSite').value);
-      const inputDomain = norm(document.getElementById('fieldShieldDomain').value);
+      // 前端先用畫面資料檢查一次（GAS 會再用試算表最新資料檢查，以 GAS 為準）
+      const inputSite = normKey(document.getElementById('fieldSite').value);
+      const inputDomain = normKey(document.getElementById('fieldShieldDomain').value);
       const others = records.filter((r, i) => i !== idx);
-      if (others.some(r => norm(r['站點']) === inputSite)) {
+      if (others.some(r => normKey(r['站點']) === inputSite)) {
         alert('站點重複，請重新確認');
         return; // 不關閉 Modal，不寫入、不同步
       }
-      if (inputDomain && others.some(r => norm(r['IP防護域名']) === inputDomain)) {
+      if (inputDomain && others.some(r => normKey(r['IP防護域名']) === inputDomain)) {
         alert('IP防護域名重複，請重新確認');
         return;
       }
 
       // 檢查 IP 是否已被其他站點綁定（編輯時排除自己）
       const boundMap = new Map();
-      records.forEach((r, i) => {
-        if (i === idx) return;
+      others.forEach(r => {
         parseIpList(r['業主提交IP']).forEach(ip => boundMap.set(ip, r['站點']));
       });
       const dupIps = [...new Set(inputIps.filter(ip => boundMap.has(ip)))];
       if (dupIps.length > 0) {
-        alert(`該IP已存在，請重新確認\n\n${dupIps.map(ip => `${ip}（站点：${boundMap.get(ip)}）`).join('\n')}`);
+        alert(`該IP已存在，請重新確認\n\n${dupIps.map(ip => `${ip}（站點：${boundMap.get(ip)}）`).join('\n')}`);
         return; // 不關閉 Modal，不寫入、不同步
       }
 
@@ -1001,36 +1154,53 @@
         '備註': document.getElementById('fieldNote').value.trim()
       };
 
-      const snapshot = records.slice();
-      let logEntry = null;
-      if (idx === -1) {
-        records.push(newObj);
-        logEntry = {
-          time: formatTimestamp(),
-          operator: operator,
-          site: newObj['站點'],
-          action: 'CREATE',
-          before: '(新增站點)',
-          after: formatRecordSummary(newObj)
+      let payload;
+      if (isCreate) {
+        payload = {
+          op: 'create',
+          record: newObj,
+          log: {
+            time: formatTimestamp(),
+            operator: operator,
+            site: newObj['站點'],
+            action: 'CREATE',
+            before: '(新增站點)',
+            after: formatRecordSummary(newObj)
+          }
         };
       } else {
-        const oldObj = { ...records[idx] };
-        const diff = getDiffSummary(oldObj, newObj);
-        records[idx] = newObj;
-        logEntry = {
-          time: formatTimestamp(),
-          operator: operator,
-          site: newObj['站點'],
-          action: 'UPDATE',
-          before: diff.before,
-          after: diff.after
+        const diff = getDiffSummary(editingBase, newObj);
+        payload = {
+          op: 'update',
+          key: editingKey,
+          base: editingBase,
+          record: newObj,
+          log: {
+            time: formatTimestamp(),
+            operator: operator,
+            site: newObj['站點'],
+            action: 'UPDATE',
+            before: diff.before,
+            after: diff.after
+          }
         };
       }
 
-      closeModal();
-      updateStats();
-      renderTable();
-      await saveToCloud(logEntry, true, snapshot);
+      setModalSaving(true);
+      const r = await syncOperation(payload);
+      setModalSaving(false);
+
+      if (r.ok) {
+        closeModal();
+        return;
+      }
+
+      alert(r.message);
+      // 資料重複：保留視窗與輸入內容，讓使用者修改後再送
+      // 被他人修改或刪除：關閉視窗，畫面已更新為最新資料，請使用者確認後再重新操作
+      if (r.code === 'CONFLICT' || r.code === 'NOT_FOUND') {
+        closeModal();
+      }
     }
 
     async function deleteRecord(idx) {
@@ -1040,20 +1210,22 @@
       if (!confirm(`確定要刪除站點「${target['站點']}」嗎？此操作將寫入刪除紀錄。`)) return;
 
       const operator = localStorage.getItem('cdn_operator_name') || 'unknown';
-      const logEntry = {
-        time: formatTimestamp(),
-        operator: operator,
-        site: target['站點'],
-        action: 'DELETE',
-        before: formatRecordSummary(target),
-        after: '(已刪除)'
-      };
-
-      const snapshot = records.slice();
-      records.splice(idx, 1);
-      updateStats();
-      renderTable();
-      await saveToCloud(logEntry, true, snapshot);
+      const r = await syncOperation({
+        op: 'delete',
+        key: target['站點'],
+        base: { ...target },
+        log: {
+          time: formatTimestamp(),
+          operator: operator,
+          site: target['站點'],
+          action: 'DELETE',
+          before: formatRecordSummary(target),
+          after: '(已刪除)'
+        }
+      });
+      if (!r.ok) {
+        alert(r.message);
+      }
     }
 
     // 檢視詳情 Modal（移除白名單 IP 欄位，保留最初的多欄網格與複製按鈕樣式）
@@ -1194,23 +1366,48 @@
       const reader = new FileReader();
       reader.onload = function(evt) {
         try {
-          if (file.name.endsWith('.json')) {
-            const imported = JSON.parse(evt.target.result);
-            if (Array.isArray(imported)) records = imported;
+          let rows;
+          if (file.name.toLowerCase().endsWith('.json')) {
+            rows = JSON.parse(evt.target.result);
+            if (!Array.isArray(rows)) throw new Error('JSON 檔案內容必須是陣列。');
           } else {
             const wb = XLSX.read(evt.target.result, { type: 'binary' });
             const firstSheet = wb.Sheets[wb.SheetNames[0]];
-            records = XLSX.utils.sheet_to_json(firstSheet);
+            rows = XLSX.utils.sheet_to_json(firstSheet, { defval: '' });
           }
+
+          const prepared = prepareImport(rows);
+          const cloud = records.slice();
+          const plan = diffImport(cloud, prepared.records, prepared.columns);
+
+          const err = validateFinalList(plan.finalList);
+          if (err) {
+            alert(`匯入失敗，雲端資料未變更。\n\n${err}`);
+            return;
+          }
+          if (!plan.creates.length && !plan.updates.length && !plan.deletes.length) {
+            alert(`匯入的資料與雲端完全相同（共 ${plan.same} 筆），不需要同步。`);
+            return;
+          }
+
+          // 預覽：畫面先顯示同步後的結果，按「同步雲端」才會真的寫入
+          importPlan = { cloud: cloud, records: prepared.records, columns: prepared.columns };
+          pendingImport = true;
+          records = plan.finalList;
           updateStats();
           renderTable();
-          alert(`成功匯入 ${records.length} 筆資料，請點擊「同步雲端」儲存。`);
+          setSyncStatus('error', '匯入資料尚未同步');
+
+          const skipped = DATA_FIELDS.filter(f => !prepared.columns.includes(f));
+          const skipNote = skipped.length ? `\n\n檔案沒有以下欄位，將保留雲端原值：${skipped.join('、')}` : '';
+          alert(`已讀取匯入檔案，與雲端比對結果：\n\n${describePlan(plan)}${skipNote}\n\n畫面目前是預覽（尚未儲存）。\n按「同步雲端」寫入差異部分；按「重新載入」放棄匯入。`);
         } catch (err) {
-          alert("檔案解析失敗，請確認格式是否正確。");
+          alert(`檔案解析失敗，雲端資料未變更。\n\n${err && err.message ? err.message : '請確認格式是否正確。'}`);
+        } finally {
+          e.target.value = '';
         }
-        e.target.value = '';
       };
-      if (file.name.endsWith('.json')) {
+      if (file.name.toLowerCase().endsWith('.json')) {
         reader.readAsText(file);
       } else {
         reader.readAsBinaryString(file);
