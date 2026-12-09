@@ -966,6 +966,20 @@
       const inputIps = parseIpList(document.getElementById('fieldClientIps').value);
       const cleanedIps = inputIps.join('\n');
 
+      // 檢查站點、IP防護域名是否與其他資料重複（不分大小寫，編輯時排除自己，空白的防護域名不檢查）
+      const norm = v => String(v || '').trim().toLowerCase();
+      const inputSite = norm(document.getElementById('fieldSite').value);
+      const inputDomain = norm(document.getElementById('fieldShieldDomain').value);
+      const others = records.filter((r, i) => i !== idx);
+      if (others.some(r => norm(r['站點']) === inputSite)) {
+        alert('站點重複，請重新確認');
+        return; // 不關閉 Modal，不寫入、不同步
+      }
+      if (inputDomain && others.some(r => norm(r['IP防護域名']) === inputDomain)) {
+        alert('IP防護域名重複，請重新確認');
+        return;
+      }
+
       // 檢查 IP 是否已被其他站點綁定（編輯時排除自己）
       const boundMap = new Map();
       records.forEach((r, i) => {
@@ -974,7 +988,7 @@
       });
       const dupIps = [...new Set(inputIps.filter(ip => boundMap.has(ip)))];
       if (dupIps.length > 0) {
-        alert(`该IP已绑定，请重新提交\n\n${dupIps.map(ip => `${ip}（站点：${boundMap.get(ip)}）`).join('\n')}`);
+        alert(`該IP已存在，請重新確認\n\n${dupIps.map(ip => `${ip}（站点：${boundMap.get(ip)}）`).join('\n')}`);
         return; // 不關閉 Modal，不寫入、不同步
       }
 
