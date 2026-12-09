@@ -736,15 +736,20 @@
       return { creates, updates, same, untouched: cloud.filter(c => normKey(c['站點']) && !impMap.has(normKey(c['站點']))).length, finalList };
     }
 
-    // 檢查同步後的整份資料：IP防護域名不可重複（業主提交 IP 允許不同站點重複綁定）
+    // 檢查同步後的整份資料：IP防護域名、對應AIP 不可重複（業主提交 IP 允許不同站點重複綁定）
     function validateFinalList(list) {
-      const domainMap = new Map();
-      list.forEach(r => {
-        const d = normKey(r['IP防護域名']);
-        if (d) (domainMap.get(d) || domainMap.set(d, []).get(d)).push(r['站點']);
-      });
-      const dupDomains = [...domainMap].filter(([, s]) => s.length > 1).slice(0, 10).map(([k, s]) => `${k}（站點：${s.join('、')}）`);
+      const findDups = (field) => {
+        const map = new Map();
+        list.forEach(r => {
+          const v = normKey(r[field]);
+          if (v) (map.get(v) || map.set(v, []).get(v)).push(r['站點']);
+        });
+        return [...map].filter(([, s]) => s.length > 1).slice(0, 10).map(([k, s]) => `${k}（站點：${s.join('、')}）`);
+      };
+      const dupDomains = findDups('IP防護域名');
       if (dupDomains.length) return `IP防護域名重複，請重新確認\n\n${dupDomains.join('\n')}`;
+      const dupAips = findDups('對應AIP');
+      if (dupAips.length) return `對應AIP已存在，請重新確認\n\n${dupAips.join('\n')}`;
       return null;
     }
 
@@ -1129,6 +1134,11 @@
       }
       if (inputDomain && others.some(r => normKey(r['IP防護域名']) === inputDomain)) {
         alert('IP防護域名重複，請重新確認');
+        return;
+      }
+      const inputAip = normKey(document.getElementById('fieldAip').value);
+      if (inputAip && others.some(r => normKey(r['對應AIP']) === inputAip)) {
+        alert('對應AIP已存在，請重新確認');
         return;
       }
 
